@@ -3,7 +3,6 @@
 // 声明
 //////////////////////////////////////////////////////////////////////////
 #include "api_proxy.h"
-#include "asm-generic/bitops/const_hweight.h"
 #include "linux/mm.h"
 #include "ver_control.h"
 #include <asm/page.h>
@@ -32,6 +31,7 @@ static inline size_t write_ram_physical_addr(size_t phy_addr, char *lpBuf,
 //////////////////////////////////////////////////////////////////////////
 #include <asm/io.h>
 #include <asm/uaccess.h>
+#include <linux/overflow.h>
 #include <linux/slab.h>
 #include <linux/version.h>
 
@@ -224,18 +224,15 @@ static inline unsigned long size_inside_page(unsigned long start,
 	return min(sz, size);
 }
 
-static inline int check_phys_addr_valid_range(size_t addr, size_t count)
+static inline int rwmem_phys_addr_valid_range(size_t addr, size_t count)
 {
-    static size_t g_phy_total_memory_size = 0;
-	if (g_phy_total_memory_size == 0) {
-		struct sysinfo si;
-		unsigned int bitcount = 0;
-		si_meminfo(&si);
-        bitcount = hweight32(si.mem_unit-1)+1;
-		si.totalram <<= bitcount;
-		g_phy_total_memory_size = __pa(si.totalram);
+	size_t end;
+
+	if (!count || check_add_overflow(addr, count - 1, &end)) {
+		return 0;
 	}
-	return (addr + count) <= g_phy_total_memory_size;
+
+	return pfn_valid(addr >> PAGE_SHIFT) && pfn_valid(end >> PAGE_SHIFT);
 }
 
 static inline size_t read_ram_physical_addr(size_t phy_addr, char *lpBuf,
@@ -244,10 +241,10 @@ static inline size_t read_ram_physical_addr(size_t phy_addr, char *lpBuf,
 {
 	void *bounce;
 	size_t realRead = 0;
-	if (!check_phys_addr_valid_range(phy_addr, read_size)) {
+	if (!rwmem_phys_addr_valid_range(phy_addr, read_size)) {
 		printk_debug(
 			KERN_INFO
-			"Error in check_phys_addr_valid_range:%p,size:%zu\n",
+			"Error in rwmem_phys_addr_valid_range:%p,size:%zu\n",
 			phy_addr, read_size);
 		return 0;
 	}
@@ -304,10 +301,10 @@ static inline size_t write_ram_physical_addr(size_t phy_addr, char *lpBuf,
 					     size_t write_size)
 {
 	size_t realWrite = 0;
-	if (!check_phys_addr_valid_range(phy_addr, write_size)) {
+	if (!rwmem_phys_addr_valid_range(phy_addr, write_size)) {
 		printk_debug(
 			KERN_INFO
-			"Error in check_phys_addr_valid_range:0x%llx,size:%zu\n",
+			"Error in rwmem_phys_addr_valid_range:0x%llx,size:%zu\n",
 			phy_addr, write_size);
 		return 0;
 	}
