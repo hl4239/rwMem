@@ -132,10 +132,10 @@ static long rwmem_ioctl_copy(int pid, uintptr_t remote_addr,
 					RWMEM_IOCTL_READ_MEM,
 			 &req);
 	if (ret < 0) {
-		LOGE("%s ioctl failed pid=%d remote=0x%lx local=0x%lx size=%zu errno=%d",
-		     write_remote ? "writev" : "readv", pid,
-		     static_cast<unsigned long>(remote_addr),
-		     static_cast<unsigned long>(local_addr), size, errno);
+		// LOGE("%s ioctl failed pid=%d remote=0x%lx local=0x%lx size=%zu errno=%d",
+		//      write_remote ? "writev" : "readv", pid,
+		//      static_cast<unsigned long>(remote_addr),
+		//      static_cast<unsigned long>(local_addr), size, errno);
 		return -1;
 	}
 	return ret;
