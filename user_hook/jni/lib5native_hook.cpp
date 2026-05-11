@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
+#include <sys/types.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
@@ -44,6 +45,18 @@ static pthread_mutex_t g_driver_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_driver_fd = -1;
 static bool g_logged_readv = false;
 static bool g_logged_writev = false;
+
+static void log_process_vm_hit(bool write_remote, const char *entry_name)
+{
+	bool *logged = write_remote ? &g_logged_writev : &g_logged_readv;
+
+	if (!*logged) {
+		*logged = true;
+		LOGI("%s hook active: captured first %s", entry_name,
+		     write_remote ? "process_vm_writev" :
+				    "process_vm_readv");
+	}
+}
 
 __attribute__((always_inline)) static inline long
 fallback_syscall_impl(long number, long arg1, long arg2, long arg3, long arg4,
@@ -286,7 +299,7 @@ __attribute__((constructor)) static void init_original_syscall()
 	if (!g_orig_syscall) {
 		LOGE("dlsym(RTLD_NEXT, syscall) failed; fallback svc enabled");
 	} else {
-		LOGI("syscall hook initialized");
+		LOGI("syscall/process_vm hooks initialized");
 	}
 }
 
@@ -318,15 +331,7 @@ syscall(long number, ...)
 	}
 
 	bool write_remote = number == __NR_process_vm_writev;
-	if (write_remote) {
-		if (!g_logged_writev) {
-			g_logged_writev = true;
-			LOGI("syscall hook active: captured first process_vm_writev");
-		}
-	} else if (!g_logged_readv) {
-		g_logged_readv = true;
-		LOGI("syscall hook active: captured first process_vm_readv");
-	}
+	log_process_vm_hit(write_remote, "syscall");
 
 	return handle_process_vm_rw(
 		write_remote, static_cast<int>(a1),
@@ -335,4 +340,26 @@ syscall(long number, ...)
 		reinterpret_cast<const iovec *>(a4),
 		static_cast<unsigned long>(a5),
 		static_cast<unsigned long>(a6));
+}
+
+extern "C" __attribute__((visibility("default"), noinline)) ssize_t
+process_vm_readv(pid_t pid, const struct iovec *local_iov,
+		 unsigned long liovcnt, const struct iovec *remote_iov,
+		 unsigned long riovcnt, unsigned long flags)
+{
+	log_process_vm_hit(false, "process_vm_readv");
+	return static_cast<ssize_t>(handle_process_vm_rw(
+		false, static_cast<int>(pid), local_iov, liovcnt, remote_iov,
+		riovcnt, flags));
+}
+
+extern "C" __attribute__((visibility("default"), noinline)) ssize_t
+process_vm_writev(pid_t pid, const struct iovec *local_iov,
+		  unsigned long liovcnt, const struct iovec *remote_iov,
+		  unsigned long riovcnt, unsigned long flags)
+{
+	log_process_vm_hit(true, "process_vm_writev");
+	return static_cast<ssize_t>(handle_process_vm_rw(
+		true, static_cast<int>(pid), local_iov, liovcnt, remote_iov,
+		riovcnt, flags));
 }

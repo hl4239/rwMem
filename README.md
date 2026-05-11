@@ -12,8 +12,8 @@ GG exec lib5.so
   -> 设置 LD_PRELOAD=同目录/libKernelGg.so
   -> execve 同目录/lib5.primary.so
   -> GG 原始 lib5.primary.so 继续运行
-  -> libKernelGg.so hook syscall()
-  -> 捕获 process_vm_readv / process_vm_writev
+  -> libKernelGg.so hook syscall() 与 process_vm_readv/writev()
+  -> 捕获 process_vm_readv / process_vm_writev 调用
   -> 转为 /dev/rwmem ioctl
   -> rwMem 内核模块读写目标进程内存
 ```
@@ -48,7 +48,7 @@ user_hook/libs/arm64-v8a/libKernelGg.so
 职责：
 
 - `lib5.so`：替换 GG 原始 `lib5.so` 的可执行代理。
-- `libKernelGg.so`：真正 hook `syscall()` 并把 `process_vm_*` 转为 ioctl 的 so。
+- `libKernelGg.so`：hook `syscall()`、`process_vm_readv()`、`process_vm_writev()` 并把 `process_vm_*` 转为 ioctl 的 so。
 - `lib5.primary.so`：不由本项目生成，需要把 GG 原始 `lib5.so` 重命名得到。
 
 ## 编译用户态
@@ -103,9 +103,9 @@ rwmemLib5Exec: exec proxy lib5.so started pid=...
 rwmemLib5Exec: LD_PRELOAD=.../libKernelGg.so
 rwmemLib5Exec: exec primary lib5: .../lib5.primary.so
 rwmemHook: libKernelGg loaded pid=...
-rwmemHook: syscall hook initialized
-rwmemHook: syscall hook active: captured first process_vm_readv
-rwmemHook: syscall hook active: captured first process_vm_writev
+rwmemHook: syscall/process_vm hooks initialized
+rwmemHook: ... hook active: captured first process_vm_readv
+rwmemHook: ... hook active: captured first process_vm_writev
 rwmemHook: connected to /dev/rwmem
 ```
 
@@ -136,7 +136,8 @@ ioctl：
 
 - 当前用户态只支持 Android arm64。
 - hook 生效范围是被 `LD_PRELOAD` 加载 `libKernelGg.so` 的进程。
-- 只有经过可被符号覆盖的 `syscall()` 调用才会被捕获；如果目标代码直接内联 `svc #0`，该路径不会进入本 hook。
+- 显式 `syscall(__NR_process_vm_*)` 和动态链接到 libc `process_vm_readv/writev()` 的调用都会被捕获。
+- 如果目标代码直接内联 `svc #0`，或静态链接/隐藏绑定绕过动态符号解析，该路径不会进入本 hook。
 - 本项目不负责注入目标 APP。当前适配方式依赖 GG 自身 `exec lib5.so` 的启动链路。
 
 更多部署和排错细节见 [docs/process_vm_rwmem_hook.md](/home/helon/rwMem/docs/process_vm_rwmem_hook.md)。

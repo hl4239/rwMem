@@ -1,6 +1,6 @@
 # process_vm_readv/writev 无感转内核读写说明
 
-本文记录当前分支的最终形态：保留本项目 Android arm64 内核读写模块，并新增 GG 风格用户态 `syscall()` hook，使 GG 原本的 `process_vm_readv` / `process_vm_writev` 调用自动转为 `/dev/rwmem` ioctl。
+本文记录当前分支的最终形态：保留本项目 Android arm64 内核读写模块，并新增 GG 风格用户态 hook，使 GG 原本的 `process_vm_readv` / `process_vm_writev` 调用自动转为 `/dev/rwmem` ioctl。
 
 ## 结论
 
@@ -14,7 +14,7 @@ exec /data/user/0/<pkg>/files/GG-xxxx/lib5.so
 
 ```text
 lib5.so          本项目生成，AArch64 PIE executable，用来被 GG exec
-libKernelGg.so   本项目生成，shared library，用来 LD_PRELOAD hook syscall()
+libKernelGg.so   本项目生成，shared library，用来 LD_PRELOAD hook syscall() 与 process_vm_*()
 lib5.primary.so  GG 原始 lib5.so 重命名，继续作为原始主程序运行
 ```
 
@@ -29,8 +29,8 @@ GG Java/Service
   -> execve <目录>/lib5.primary.so
   -> 原始 GG lib5 继续运行
   -> 动态链接器加载 libKernelGg.so
-  -> libKernelGg.so 导出的 syscall() 覆盖原 syscall 符号
-  -> 捕获 __NR_process_vm_readv / __NR_process_vm_writev
+  -> libKernelGg.so 导出的 syscall() / process_vm_readv() / process_vm_writev() 覆盖原符号
+  -> 捕获 syscall(__NR_process_vm_*) 或直接 process_vm_readv/writev()
   -> 转为 RWMEM_IOCTL_READ_MEM / RWMEM_IOCTL_WRITE_MEM
   -> /dev/rwmem 内核模块完成目标进程内存读写
 ```
@@ -80,15 +80,17 @@ rwmemLib5Exec
 
 ### `lib5native_hook.cpp`
 
-该文件生成 `libKernelGg.so`，导出 `syscall(long number, ...)`。
+该文件生成 `libKernelGg.so`，导出 `syscall(long number, ...)`、`process_vm_readv(...)`、`process_vm_writev(...)`。
 
 职责：
 
 - 构造函数中通过 `dlsym(RTLD_NEXT, "syscall")` 获取原始 syscall。
 - 非目标 syscall 直接透传。
 - 原始 syscall 符号不可用时，使用 AArch64 `svc #0` fallback。
-- 捕获 `__NR_process_vm_readv` 并转为 `RWMEM_IOCTL_READ_MEM`。
-- 捕获 `__NR_process_vm_writev` 并转为 `RWMEM_IOCTL_WRITE_MEM`。
+- 捕获 `syscall(__NR_process_vm_readv, ...)` 并转为 `RWMEM_IOCTL_READ_MEM`。
+- 捕获 `syscall(__NR_process_vm_writev, ...)` 并转为 `RWMEM_IOCTL_WRITE_MEM`。
+- 捕获直接调用的 `process_vm_readv(...)` 并转为 `RWMEM_IOCTL_READ_MEM`。
+- 捕获直接调用的 `process_vm_writev(...)` 并转为 `RWMEM_IOCTL_WRITE_MEM`。
 - 按 Linux `process_vm_*` 的 iovec 顺序消费 local/remote iovec，不要求 `liovcnt == riovcnt`。
 - local/remote 地址连续时合并请求，单次 ioctl 最大不超过一页。
 
@@ -114,7 +116,7 @@ export NDK_BUILD=/home/helon/android-ndk-r26c/ndk-build
 user_hook/libs/arm64-v8a/
 ├── lib5              # ndk-build 生成的原始可执行文件
 ├── lib5.so           # build.sh 复制出的替换文件
-└── libKernelGg.so    # syscall hook shared library
+└── libKernelGg.so    # syscall/process_vm hook shared library
 ```
 
 检查类型：
@@ -284,18 +286,18 @@ hook so 加载成功：
 
 ```text
 rwmemHook: libKernelGg loaded pid=...
-rwmemHook: syscall hook initialized
+rwmemHook: syscall/process_vm hooks initialized
 ```
 
 首次命中读写：
 
 ```text
-rwmemHook: syscall hook active: captured first process_vm_readv
-rwmemHook: syscall hook active: captured first process_vm_writev
+rwmemHook: ... hook active: captured first process_vm_readv
+rwmemHook: ... hook active: captured first process_vm_writev
 rwmemHook: connected to /dev/rwmem
 ```
 
-这三类日志都出现时，说明 `exec proxy -> LD_PRELOAD -> syscall hook -> /dev/rwmem` 链路已经打通。
+这三类日志都出现时，说明 `exec proxy -> LD_PRELOAD -> process_vm hook -> /dev/rwmem` 链路已经打通。
 
 ## 常见问题
 
@@ -313,11 +315,11 @@ rwmemHook: connected to /dev/rwmem
 
 ### 只看到 `libKernelGg loaded`，没有 readv/writev
 
-说明 so 已加载，但当前进程还没有走到 `syscall(__NR_process_vm_readv/writev)`。需要触发 GG 的实际扫描或读写逻辑。
+说明 so 已加载，但当前进程还没有走到 `process_vm_readv/writev()` 或 `syscall(__NR_process_vm_readv/writev)`。需要触发 GG 的实际扫描或读写逻辑。
 
 ### hook 没有捕获调用
 
-当前方案依赖 `LD_PRELOAD` 覆盖 `syscall()` 符号。若原始代码直接内联 `svc #0`，或调用路径不经过可被符号覆盖的 `syscall()`，则不会被本 hook 捕获。
+当前方案依赖 `LD_PRELOAD` 覆盖动态符号。显式 `syscall(__NR_process_vm_*)` 和动态链接到 libc `process_vm_readv/writev()` 的路径都会被捕获；若原始代码直接内联 `svc #0`，或静态链接/隐藏绑定绕过动态符号解析，则不会被本 hook 捕获。
 
 ## 后续接入内核源码
 
