@@ -141,3 +141,5 @@ ioctl：
 - 本项目不负责注入目标 APP。当前适配方式依赖 GG 自身 `exec lib5.so` 的启动链路。
 
 更多部署和排错细节见 [docs/process_vm_rwmem_hook.md](/home/helon/rwMem/docs/process_vm_rwmem_hook.md)。
+
+内核读写原理、与 `process_vm_readv` 的对比，以及为什么本项目方案不会让目标进程闪退，见 [docs/kernel_rw_principle.md](/home/helon/rwMem/docs/kernel_rw_principle.md)。
