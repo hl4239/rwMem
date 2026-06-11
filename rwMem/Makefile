@@ -2,6 +2,7 @@ MODULE_NAME := rwMem
 RESMAN_CORE_OBJS:=sys.o
 RESMAN_GLUE_OBJS:=
 ifneq ($(KERNELRELEASE),)
+	ccflags-y += -fno-stack-protector
 	$(MODULE_NAME)-objs:=$(RESMAN_GLUE_OBJS) $(RESMAN_CORE_OBJS)
 	obj-m := rwMem.o
 else

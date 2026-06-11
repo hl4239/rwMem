@@ -19,15 +19,17 @@
 
 #include "include/rwmem_uapi.h"
 
-static int g_rwProcMem_major = 0;
+static int g_rwProcMem_major;
 static dev_t g_rwProcMem_devno;
 
-// rwProcMemDev设备结构体
 struct rwmem_dev {
-	struct cdev *pcdev;
+	struct cdev cdev;
+	bool cdev_added;
+	bool class_created;
+	bool device_created;
 };
-static struct rwmem_dev *g_rwProcMem_devp;
 
+static struct rwmem_dev g_rwProcMem_dev;
 static struct class *g_Class_devp;
 
 int rwmem_open(struct inode *inode, struct file *filp);

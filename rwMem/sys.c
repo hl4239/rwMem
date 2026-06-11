@@ -13,6 +13,11 @@
 #define SSIZE_MAX ((ssize_t)(SIZE_MAX >> 1))
 #endif
 
+static bool create_device_node;
+module_param(create_device_node, bool, 0644);
+MODULE_PARM_DESC(create_device_node,
+		 "create /dev/rwMem through class/device APIs during module init");
+
 int rwmem_open(struct inode *inode, struct file *filp)
 {
 	return 0;
@@ -164,39 +169,33 @@ long rwmem_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 static int __init rwmem_dev_init(void)
 {
 	int result;
+	struct device *device;
 
-	printk(KERN_INFO "load %s\n", DEV_FILENAME);
-
-	g_rwProcMem_devp = kmalloc(sizeof(struct rwmem_dev), GFP_KERNEL);
-	if (!g_rwProcMem_devp) {
-		result = -ENOMEM;
-		goto fail;
-	}
-	memset(g_rwProcMem_devp, 0, sizeof(struct rwmem_dev));
+	pr_info("rwMem: init start, create_device_node=%d\n",
+		create_device_node);
+	memset(&g_rwProcMem_dev, 0, sizeof(g_rwProcMem_dev));
 
 	result = alloc_chrdev_region(&g_rwProcMem_devno, 0, 1, DEV_FILENAME);
-	g_rwProcMem_major = MAJOR(g_rwProcMem_devno);
 	if (result < 0) {
-		printk(KERN_EMERG "rwmem alloc_chrdev_region failed %d\n",
-		       result);
-		goto fail_free_dev;
+		pr_err("rwMem: alloc_chrdev_region failed %d\n", result);
+		goto fail;
 	}
+	g_rwProcMem_major = MAJOR(g_rwProcMem_devno);
 
-	g_rwProcMem_devp->pcdev = kmalloc(sizeof(struct cdev), GFP_KERNEL);
-	if (!g_rwProcMem_devp->pcdev) {
-		result = -ENOMEM;
+	cdev_init(&g_rwProcMem_dev.cdev, &rwmem_fops);
+	g_rwProcMem_dev.cdev.owner = THIS_MODULE;
+	result = cdev_add(&g_rwProcMem_dev.cdev, g_rwProcMem_devno, 1);
+	if (result) {
+		pr_err("rwMem: cdev_add failed %d\n", result);
 		goto fail_unregister;
 	}
+	g_rwProcMem_dev.cdev_added = true;
 
-	cdev_init(g_rwProcMem_devp->pcdev,
-		  (struct file_operations *)&rwmem_fops);
-	g_rwProcMem_devp->pcdev->owner = THIS_MODULE;
-	g_rwProcMem_devp->pcdev->ops = (struct file_operations *)&rwmem_fops;
-
-	result = cdev_add(g_rwProcMem_devp->pcdev, g_rwProcMem_devno, 1);
-	if (result) {
-		printk(KERN_NOTICE "Error in cdev_add()\n");
-		goto fail_free_cdev;
+	if (!create_device_node) {
+		pr_info("rwMem: loaded major=%d minor=%d; create node with: mknod /dev/%s c %d 0\n",
+			g_rwProcMem_major, MINOR(g_rwProcMem_devno),
+			DEV_FILENAME, g_rwProcMem_major);
+		return 0;
 	}
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
@@ -206,35 +205,59 @@ static int __init rwmem_dev_init(void)
 #endif
 	if (IS_ERR(g_Class_devp)) {
 		result = PTR_ERR(g_Class_devp);
+		g_Class_devp = NULL;
+		pr_err("rwMem: class_create failed %d\n", result);
 		goto fail_del_cdev;
 	}
+	g_rwProcMem_dev.class_created = true;
 
-	device_create(g_Class_devp, NULL, g_rwProcMem_devno, NULL, "%s",
-		      DEV_FILENAME);
+	device = device_create(g_Class_devp, NULL, g_rwProcMem_devno, NULL,
+			       "%s", DEV_FILENAME);
+	if (IS_ERR(device)) {
+		result = PTR_ERR(device);
+		pr_err("rwMem: device_create failed %d\n", result);
+		goto fail_destroy_class;
+	}
+	g_rwProcMem_dev.device_created = true;
+	pr_info("rwMem: loaded major=%d minor=%d\n", g_rwProcMem_major,
+		MINOR(g_rwProcMem_devno));
 	return 0;
 
+fail_destroy_class:
+	if (g_rwProcMem_dev.class_created) {
+		class_destroy(g_Class_devp);
+		g_rwProcMem_dev.class_created = false;
+		g_Class_devp = NULL;
+	}
 fail_del_cdev:
-	cdev_del(g_rwProcMem_devp->pcdev);
-fail_free_cdev:
-	kfree(g_rwProcMem_devp->pcdev);
+	if (g_rwProcMem_dev.cdev_added) {
+		cdev_del(&g_rwProcMem_dev.cdev);
+		g_rwProcMem_dev.cdev_added = false;
+	}
 fail_unregister:
 	unregister_chrdev_region(g_rwProcMem_devno, 1);
-fail_free_dev:
-	kfree(g_rwProcMem_devp);
 fail:
+	pr_err("rwMem: init failed %d\n", result);
 	return result;
 }
 
 static void __exit rwmem_dev_exit(void)
 {
-	device_destroy(g_Class_devp, g_rwProcMem_devno);
-	class_destroy(g_Class_devp);
-
-	cdev_del(g_rwProcMem_devp->pcdev);
+	if (g_rwProcMem_dev.device_created) {
+		device_destroy(g_Class_devp, g_rwProcMem_devno);
+		g_rwProcMem_dev.device_created = false;
+	}
+	if (g_rwProcMem_dev.class_created) {
+		class_destroy(g_Class_devp);
+		g_rwProcMem_dev.class_created = false;
+		g_Class_devp = NULL;
+	}
+	if (g_rwProcMem_dev.cdev_added) {
+		cdev_del(&g_rwProcMem_dev.cdev);
+		g_rwProcMem_dev.cdev_added = false;
+	}
 	unregister_chrdev_region(g_rwProcMem_devno, 1);
-	kfree(g_rwProcMem_devp->pcdev);
-	kfree(g_rwProcMem_devp);
-	printk(KERN_INFO "unload %s\n", DEV_FILENAME);
+	pr_info("rwMem: unloaded\n");
 }
 
 module_init(rwmem_dev_init);
