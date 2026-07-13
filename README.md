@@ -22,7 +22,7 @@ GG exec lib5.so
 
 ```text
 rwMem/
-  内核模块源码，只保留字符设备、ioctl ABI、页表解析和物理内存读写逻辑。
+  内核模块源码，包含内存读写和精简的 ARM64 执行 tracepoint。
 
 rwMem/include/rwmem_uapi.h
   内核态与用户态共用的 ioctl ABI。
@@ -34,7 +34,9 @@ docs/process_vm_rwmem_hook.md
   详细实现、部署、日志验证和后续接入说明。
 ```
 
-已清理旧 Rust CLI、CEServer、硬件断点、寄存器/单步、maps 查询、perf patch 等无关功能。
+tracepoint 只提供生产采集所需能力：按进程和指令地址添加/删除、采集命中线程
+TID 与完整寄存器上下文、批量读取和清空事件。没有暂停、调试单步、条件表达式、
+栈采集、内存 capture、maps 查询或周期线程刷新。
 
 ## 用户态产物
 
@@ -129,12 +131,31 @@ ioctl：
 
 - `RWMEM_IOCTL_READ_MEM`：目标进程 `remote_addr` -> 当前进程 `local_addr`
 - `RWMEM_IOCTL_WRITE_MEM`：当前进程 `local_addr` -> 目标进程 `remote_addr`
+- `RWMEM_IOCTL_TRACE_ADD`：将执行 tracepoint 注册到目标进程当前全部线程
+- `RWMEM_IOCTL_TRACE_REMOVE`：按返回的 `id` 删除 tracepoint
+- `RWMEM_IOCTL_TRACE_READ_BATCH`：批量读取线程 ID 和 ARM64 寄存器上下文
+- `RWMEM_IOCTL_TRACE_CLEAR`：清空当前文件会话的事件队列
 
 `flags` 当前必须为 `0`。ioctl 返回实际处理字节数；完全失败返回负 errno；部分成功返回已处理字节数。
+
+tracepoint ABI 版本为 `RWMEM_TRACE_ABI_VERSION=1`。添加参数只包含 `pid` 和
+4 字节对齐的指令地址；`registered_threads` 返回实际注册线程数。每条事件包含
+`seq`、`timestamp_ns`、`pid`、`tid`、`pc`、`x0-x30`、`sp` 和
+`pstate`。队列按打开的文件会话隔离，首次添加时才分配，容量 1024 条，单次最多
+批量读取 256 条。
+
+LG G8X / mh2lm LineageOS 20 内核模块编译：
+
+```sh
+./build_rwmem_lgg8x_mh2lm_lineage20.sh
+```
+
+产物位于 `out/lgg8x-mh2lm-lineage20/rwMem.ko`。
 
 ## 重要限制
 
 - 当前用户态只支持 Android arm64。
+- tracepoint 添加时覆盖目标进程当时存在的全部线程；之后新建线程需要重新添加。
 - hook 生效范围是被 `LD_PRELOAD` 加载 `libKernelGg.so` 的进程。
 - 显式 `syscall(__NR_process_vm_*)` 和动态链接到 libc `process_vm_readv/writev()` 的调用都会被捕获。
 - 如果目标代码直接内联 `svc #0`，或静态链接/隐藏绑定绕过动态符号解析，该路径不会进入本 hook。
