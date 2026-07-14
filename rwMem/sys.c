@@ -2,6 +2,7 @@
 #include "api_proxy.h"
 #include "linux/hw_breakpoint.h"
 #include "linux/kallsyms.h"
+#include "linux/kprobes.h"
 #include "linux/ktime.h"
 #include "linux/limits.h"
 #include "linux/mutex.h"
@@ -59,11 +60,44 @@ struct rwmem_session {
 };
 
 typedef void (*rwmem_user_step_fn)(struct task_struct *task);
+typedef void (*rwmem_step_hook_fn)(struct step_hook *hook);
+typedef unsigned long (*rwmem_kallsyms_lookup_name_fn)(const char *name);
+typedef struct perf_event *(*rwmem_register_hw_breakpoint_fn_t)(
+	struct perf_event_attr *attr, perf_overflow_handler_t triggered,
+	void *context, struct task_struct *task);
+typedef void (*rwmem_unregister_hw_breakpoint_fn_t)(
+	struct perf_event *event);
 
 static rwmem_user_step_fn rwmem_user_enable_single_step_fn;
 static rwmem_user_step_fn rwmem_user_disable_single_step_fn;
+static rwmem_step_hook_fn rwmem_register_step_hook_fn;
+static rwmem_step_hook_fn rwmem_unregister_step_hook_fn;
+static rwmem_register_hw_breakpoint_fn_t rwmem_register_hw_breakpoint;
+static rwmem_unregister_hw_breakpoint_fn_t rwmem_unregister_hw_breakpoint;
 static LIST_HEAD(rwmem_stepping_breakpoints);
 static DEFINE_SPINLOCK(rwmem_step_lock);
+
+static unsigned long rwmem_lookup_symbol(const char *name)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
+	static rwmem_kallsyms_lookup_name_fn lookup_name;
+	struct kprobe probe = {
+		.symbol_name = "kallsyms_lookup_name",
+	};
+	int ret;
+
+	if (!lookup_name) {
+		ret = register_kprobe(&probe);
+		if (ret)
+			return 0;
+		lookup_name = (rwmem_kallsyms_lookup_name_fn)probe.addr;
+		unregister_kprobe(&probe);
+	}
+	return lookup_name(name);
+#else
+	return kallsyms_lookup_name(name);
+#endif
+}
 
 static void rwmem_trace_bp_put(struct rwmem_trace_node *bp)
 {
@@ -127,7 +161,13 @@ static bool rwmem_trace_step_begin(struct rwmem_trace_node *bp)
 	return queued;
 }
 
-static int rwmem_trace_step_handler(struct pt_regs *regs, unsigned int esr)
+static int rwmem_trace_step_handler(
+	struct pt_regs *regs,
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+	unsigned long esr)
+#else
+	unsigned int esr)
+#endif
 {
 	struct rwmem_trace_node *bp;
 	struct rwmem_trace_node *tmp;
@@ -351,16 +391,16 @@ static void rwmem_trace_destroy_nodes(struct list_head *nodes)
 {
 	struct rwmem_trace_node *bp;
 	struct rwmem_trace_node *tmp;
+	struct perf_event *event;
 
 	list_for_each_entry_safe(bp, tmp, nodes, node) {
 		list_del_init(&bp->node);
 		WRITE_ONCE(bp->deleted, true);
 		rwmem_trace_cancel_step(bp);
 		if (bp->event) {
-			struct perf_event *event = bp->event;
-
+			event = bp->event;
 			bp->event = NULL;
-			unregister_hw_breakpoint(event);
+			rwmem_unregister_hw_breakpoint(event);
 		}
 		rwmem_trace_bp_put(bp);
 	}
@@ -404,7 +444,8 @@ static int rwmem_trace_register_node(struct rwmem_session *session,
 	attr.exclude_kernel = 1;
 	attr.exclude_hv = 1;
 
-	event = register_user_hw_breakpoint(&attr, rwmem_trace_handler, bp, task);
+	event = rwmem_register_hw_breakpoint(&attr, rwmem_trace_handler, bp,
+					     task);
 	if (IS_ERR(event)) {
 		int ret = PTR_ERR(event);
 
@@ -796,17 +837,40 @@ static int __init rwmem_dev_init(void)
 	pr_info("rwMem: init start, create_device_node=%d\n",
 		create_device_node);
 	rwmem_user_enable_single_step_fn =
-		(rwmem_user_step_fn)kallsyms_lookup_name(
+		(rwmem_user_step_fn)rwmem_lookup_symbol(
 			"user_enable_single_step");
 	rwmem_user_disable_single_step_fn =
-		(rwmem_user_step_fn)kallsyms_lookup_name(
+		(rwmem_user_step_fn)rwmem_lookup_symbol(
 			"user_disable_single_step");
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+	rwmem_register_step_hook_fn =
+		(rwmem_step_hook_fn)rwmem_lookup_symbol(
+			"register_user_step_hook");
+	rwmem_unregister_step_hook_fn =
+		(rwmem_step_hook_fn)rwmem_lookup_symbol(
+			"unregister_user_step_hook");
+#else
+	rwmem_register_step_hook_fn =
+		(rwmem_step_hook_fn)rwmem_lookup_symbol("register_step_hook");
+	rwmem_unregister_step_hook_fn =
+		(rwmem_step_hook_fn)rwmem_lookup_symbol("unregister_step_hook");
+#endif
+	rwmem_register_hw_breakpoint =
+		(rwmem_register_hw_breakpoint_fn_t)rwmem_lookup_symbol(
+			"register_user_hw_breakpoint");
+	rwmem_unregister_hw_breakpoint =
+		(rwmem_unregister_hw_breakpoint_fn_t)rwmem_lookup_symbol(
+			"unregister_hw_breakpoint");
 	if (!rwmem_user_enable_single_step_fn ||
-	    !rwmem_user_disable_single_step_fn) {
-		pr_err("rwMem: single-step helpers unavailable\n");
+	    !rwmem_user_disable_single_step_fn ||
+	    !rwmem_register_step_hook_fn ||
+	    !rwmem_unregister_step_hook_fn ||
+	    !rwmem_register_hw_breakpoint ||
+	    !rwmem_unregister_hw_breakpoint) {
+		pr_err("rwMem: tracepoint kernel helpers unavailable\n");
 		return -ENOENT;
 	}
-	register_step_hook(&rwmem_trace_step_hook);
+	rwmem_register_step_hook_fn(&rwmem_trace_step_hook);
 	memset(&g_rwProcMem_dev, 0, sizeof(g_rwProcMem_dev));
 
 	result = alloc_chrdev_region(&g_rwProcMem_devno, 0, 1, DEV_FILENAME);
@@ -871,7 +935,7 @@ fail_del_cdev:
 fail_unregister:
 	unregister_chrdev_region(g_rwProcMem_devno, 1);
 fail:
-	unregister_step_hook(&rwmem_trace_step_hook);
+	rwmem_unregister_step_hook_fn(&rwmem_trace_step_hook);
 	pr_err("rwMem: init failed %d\n", result);
 	return result;
 }
@@ -892,7 +956,7 @@ static void __exit rwmem_dev_exit(void)
 		g_rwProcMem_dev.cdev_added = false;
 	}
 	unregister_chrdev_region(g_rwProcMem_devno, 1);
-	unregister_step_hook(&rwmem_trace_step_hook);
+	rwmem_unregister_step_hook_fn(&rwmem_trace_step_hook);
 	pr_info("rwMem: unloaded\n");
 }
 

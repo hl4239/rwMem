@@ -152,6 +152,15 @@ LG G8X / mh2lm LineageOS 20 内核模块编译：
 
 产物位于 `out/lgg8x-mh2lm-lineage20/rwMem.ko`。
 
+小米 14 / houji 当前运行 GKI 内核模块编译：
+
+```sh
+./build_rwmem_houji_running_gki.sh
+```
+
+产物位于 `out/houji-running-gki/rwMem.ko`，构建脚本会校验其
+`vermagic` 和 `__this_module` 布局是否匹配当前手机内核。
+
 ## 重要限制
 
 - 当前用户态只支持 Android arm64。
