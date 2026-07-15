@@ -165,8 +165,8 @@ build_rwmem_module() {
 		DTC_EXT="${DTC_EXT}" \
 		modules
 
-	install -m 0644 "${BUILD_DIR}/rwMem.ko" "${OUT_BASE}/rwMem.ko"
-	modinfo "${OUT_BASE}/rwMem.ko"
+	install -m 0644 "${BUILD_DIR}/rwMemWz.ko" "${OUT_BASE}/rwMemWz.ko"
+	modinfo "${OUT_BASE}/rwMemWz.ko"
 }
 
 ensure_kernel_tree

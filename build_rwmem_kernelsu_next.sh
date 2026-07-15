@@ -45,5 +45,5 @@ make -C "${KERNEL_DIR}" \
 	DTC_EXT=/usr/bin/dtc \
 	modules
 
-install -m 0644 "${BUILD_DIR}/rwMem.ko" "${OUT_BASE}/rwMem.ko"
-modinfo "${OUT_BASE}/rwMem.ko"
+install -m 0644 "${BUILD_DIR}/rwMemWz.ko" "${OUT_BASE}/rwMemWz.ko"
+modinfo "${OUT_BASE}/rwMemWz.ko"

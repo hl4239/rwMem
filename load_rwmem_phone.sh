@@ -6,10 +6,10 @@ case "$0" in
 	*) SCRIPT_DIR="." ;;
 esac
 
-KO_PATH="${1:-${SCRIPT_DIR}/rwMem.ko}"
-DEV_NAME="${DEV_NAME:-rwmem}"
+KO_PATH="${1:-${SCRIPT_DIR}/rwMemWz.ko}"
+DEV_NAME="${DEV_NAME:-rwmem_wz}"
 DEV_PATH="/dev/${DEV_NAME}"
-MODULE_NAME="${MODULE_NAME:-rwMem}"
+MODULE_NAME="${MODULE_NAME:-rwMemWz}"
 
 if [ "$(id -u)" != "0" ]; then
 	echo "error: run this script as root, for example: su -c 'sh $0'" >&2
@@ -31,7 +31,7 @@ if [ -z "${major}" ]; then
 	exit 1
 fi
 
-rm -f "${DEV_PATH}" /dev/rwMem
+rm -f "${DEV_PATH}"
 mknod "${DEV_PATH}" c "${major}" 0
 chmod 666 "${DEV_PATH}"
 
@@ -41,4 +41,4 @@ if ! true < "${DEV_PATH}"; then
 fi
 
 ls -lZ "${DEV_PATH}" 2>/dev/null || ls -l "${DEV_PATH}"
-echo "rwMem ready: ${DEV_PATH} major=${major}"
+echo "rwMemWz ready: ${DEV_PATH} major=${major}"

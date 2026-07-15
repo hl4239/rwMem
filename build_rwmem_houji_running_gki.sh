@@ -228,17 +228,17 @@ build_rwmem_module() {
 		CROSS_COMPILE="${CROSS_COMPILE}" \
 		BUILD_NUMBER="${BUILD_NUMBER}" \
 		modules
-	install -m 0644 "${BUILD_DIR}/rwMem.ko" "${OUT_BASE}/rwMem.ko"
+	install -m 0644 "${BUILD_DIR}/rwMemWz.ko" "${OUT_BASE}/rwMemWz.ko"
 	if [ -x "${sign_file}" ] && [ -s "${signing_key}" ] && [ -s "${signing_cert}" ]; then
-		"${sign_file}" sha1 "${signing_key}" "${signing_cert}" "${OUT_BASE}/rwMem.ko"
+		"${sign_file}" sha1 "${signing_key}" "${signing_cert}" "${OUT_BASE}/rwMemWz.ko"
 	else
-		echo "warning: module signing key/tool not found; leaving rwMem.ko unsigned" >&2
+		echo "warning: module signing key/tool not found; leaving rwMemWz.ko unsigned" >&2
 	fi
-	modinfo "${OUT_BASE}/rwMem.ko"
+	modinfo "${OUT_BASE}/rwMemWz.ko"
 }
 
 verify_module_shape() {
-	local ko="${OUT_BASE}/rwMem.ko"
+	local ko="${OUT_BASE}/rwMemWz.ko"
 	local readelf_tool
 	readelf_tool="$(command -v llvm-readelf || true)"
 	[ -n "${readelf_tool}" ] || die "llvm-readelf not found in PATH"
